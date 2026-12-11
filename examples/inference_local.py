@@ -1,7 +1,5 @@
-
-    
-  
 """Run Alpamayo 2 Super locally using an exported ROS bag dataset."""
+
 from __future__ import annotations
 
 import argparse
@@ -19,11 +17,15 @@ from local_dataset_loader import FUTURE_OFFSETS, LocalDatasetLoader, load_manife
 
 
 def main():
+    default_dataset = Path(__file__).resolve().parents[1] / "dataset"
+    if not (default_dataset / "inference_samples.json").is_file():
+        default_dataset = Path.home() / "dataset"
+
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--dataset", type=Path, default=Path.home() / "dataset")
+    p.add_argument("--dataset", type=Path, default=default_dataset)
     p.add_argument("--manifest", type=Path)
     p.add_argument("--model", type=Path, default=Path.home() / "models/Alpamayo2-Super")
-    p.add_argument("--output", type=Path, default=Path.home() / "dataset/super_labels")
+    p.add_argument("--output", type=Path, help="Output directory (default: DATASET/super_labels)")
     p.add_argument("--navigation", type=Path, help="Optional CSV, saved as metadata only")
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--limit", type=int, help="Limit number of manifest entries")
@@ -37,6 +39,7 @@ def main():
     p.add_argument("--skip-existing", action="store_true")
     args = p.parse_args()
     manifest = load_manifest(args.manifest or args.dataset / "inference_samples.json")
+    output_dir = args.output or args.dataset / "super_labels"
     if args.start_index < 0 or args.start_index >= len(manifest) or (args.limit is not None and args.limit <= 0):
         p.error("Invalid --start-index or --limit")
     end = len(manifest) if args.limit is None else min(len(manifest), args.start_index + args.limit)
@@ -49,12 +52,13 @@ def main():
         from alpamayo2_super import helper
         from alpamayo2_super.inference_smoke import validate_model_id
         from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
-        validate_model_id(str(args.model.expanduser().resolve()))
+        model_path = str(args.model.expanduser().resolve())
+        validate_model_id(model_path)
     try:
         for index in range(args.start_index, end):
             entry = manifest[index]
             clip_id, t0_us = entry["clip_id"], entry["t0_us"]
-            out = args.output / clip_id / f"{t0_us:012d}.json"
+            out = output_dir / clip_id / f"{t0_us:012d}.json"
             if not args.check_only and args.skip_existing and out.is_file():
                 print(f"[{index+1}/{len(manifest)}] Skip {out}", flush=True)
                 continue
@@ -73,11 +77,11 @@ def main():
                 continue
             if model is None:
                 print("Loading local BF16 checkpoint...", flush=True)
-                model = Alpamayo2Super.from_pretrained(str(args.model.expanduser().resolve()),
-                    dtype=torch.bfloat16, device_map="cuda:0")
+                model = Alpamayo2Super.from_pretrained(
+                    model_path, dtype=torch.bfloat16, device_map="cuda:0"
+                )
                 model.eval()
-            # Our loader has already selected the six-camera driving profile.
-            # Do not call select_task_input(), which expects all seven source cameras.
+            # The loader already supplies the six-camera trajectory profile.
             inputs = helper.prepare_model_inputs(data, model.config, model.tokenizer)
             inputs = helper.to_device(inputs, "cuda")
             seed = args.seed + index

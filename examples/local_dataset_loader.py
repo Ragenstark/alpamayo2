@@ -1,5 +1,110 @@
-                missing.remove(self.cursor)
-        return np.stack([self.cache[int(i)] for i in indices])
+"""Load the six-camera Alpamayo 2 Super trajectory inputs from a ROS bag export."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import av
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+import torch
+from scipy.spatial.transform import Rotation, Slerp
+
+
+# Source filenames use the ROS export's lenses with the release's camera IDs.
+CAMERAS = (
+    (0, "camera_cross_left_120fov"),
+    (1, "camera_front_wide_120fov"),
+    (2, "camera_cross_right_120fov"),
+    (3, "camera_rear_left_120fov"),
+    (5, "camera_rear_right_120fov"),
+    (6, "camera_front_tele_60fov"),
+)
+TIME_STEP_US = 100_000
+CAMERA_OFFSETS = np.arange(-3, 1, dtype=np.int64) * TIME_STEP_US
+HISTORY_OFFSETS = np.arange(-15, 1, dtype=np.int64) * TIME_STEP_US
+FUTURE_OFFSETS = np.arange(1, 65, dtype=np.int64) * TIME_STEP_US
+
+
+def load_manifest(path: Path) -> list[dict]:
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    samples = manifest.get("samples") if isinstance(manifest, dict) else manifest
+    if not isinstance(samples, list) or not samples:
+        raise ValueError(f"{path}: expected a nonempty sample list")
+    for row, sample in enumerate(samples, start=1):
+        if not isinstance(sample, dict):
+            raise ValueError(f"{path}: sample {row} must be an object")
+        clip_id = sample.get("clip_id")
+        t0_us = sample.get("t0_us")
+        if (
+            not isinstance(clip_id, str)
+            or clip_id in {"", ".."}
+            or Path(clip_id).name != clip_id
+        ):
+            raise ValueError(f"{path}: sample {row} must specify a clip directory name")
+        if type(t0_us) is not int or t0_us < 0:
+            raise ValueError(f"{path}: sample {row} must specify a nonnegative integer t0_us")
+    return samples
+
+
+def read_table(path: Path) -> tuple[pd.DataFrame, dict[bytes, bytes]]:
+    table = pq.read_table(path)
+    return table.to_pandas(), table.schema.metadata or {}
+
+
+def verify_timebase(table: pd.DataFrame, origin_ns: int, path: Path) -> np.ndarray:
+    times = table["timestamp"].to_numpy(dtype=np.int64)
+    stamps_ns = table["timestamp_ns"].to_numpy(dtype=np.int64)
+    if not len(times) or np.any(np.diff(times) <= 0):
+        raise ValueError(f"{path}: expected strictly increasing timestamps")
+    if not np.array_equal(times, (stamps_ns - origin_ns) // 1_000):
+        raise ValueError(f"{path}: timestamps do not match the recorded clip origin")
+    return times
+
+
+class VideoReader:
+    """Decode zero-based MP4 frame indices in display order, retaining the last sample."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._container = None
+        self._frames = None
+        self._next_index = 0
+        self._cache = {}
+
+    def close(self) -> None:
+        self._frames = None
+        self._next_index = 0
+        self._cache.clear()
+        if self._container is not None:
+            self._container.close()
+            self._container = None
+
+    def read(self, indices: np.ndarray) -> np.ndarray:
+        requested = {int(index) for index in indices}
+        if not requested or min(requested) < 0:
+            raise ValueError(f"{self.path}: expected nonnegative frame indices")
+        frames = {index: self._cache[index] for index in requested & self._cache.keys()}
+        missing = requested - frames.keys()
+        if missing:
+            if self._frames is None or min(missing) < self._next_index:
+                self.close()
+                self._container = av.open(str(self.path))
+                self._frames = self._container.decode(video=0)
+            for frame in self._frames:
+                index = self._next_index
+                self._next_index += 1
+                if index in missing:
+                    frames[index] = frame.to_ndarray(format="rgb24")
+                    missing.remove(index)
+                    if not missing:
+                        break
+        if missing:
+            raise ValueError(f"{self.path}: missing video frames {sorted(missing)}")
+        self._cache = frames
+        return np.stack([frames[int(index)] for index in indices])
 
 
 class LocalDatasetLoader:
@@ -105,7 +210,7 @@ class LocalDatasetLoader:
         local_xyz = inv.apply(history_xyz - t0_xyz)
         local_rot = (inv * history_rot).as_matrix()
         images, actual_times, frame_indices = [], [], []
-        for camera_id, name in CAMERAS:
+        for camera_id, _ in CAMERAS:
             indices, actual = self._camera_indices(camera_id, targets)
             frames = self.readers[camera_id].read(indices)
             images.append(torch.from_numpy(frames).permute(0, 3, 1, 2))
