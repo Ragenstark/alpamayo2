@@ -30,11 +30,15 @@ def create_messages(
     model_config: Alpamayo2SuperConfig,
 ) -> list[dict[str, Any]]:
     """Create generation-mode chat messages for CoT + trajectory inference."""
+    components_order = ["image", "traj_history"]
+    if data.get("nav_text"):
+        components_order.append("nav_instruction")
+    components_order.append("prompt")
     messages = build_conversation(
         data=data,
         num_tokens_per_history_traj=model_config.tokens_per_history_traj,
         num_tokens_per_future_traj=model_config.tokens_per_future_traj,
-        components_order=["image", "traj_history", "prompt"],
+        components_order=components_order,
         components_prompt=["cot", "traj_future"],
         generation_mode=True,
         include_camera_ids=model_config.include_camera_ids,

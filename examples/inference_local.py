@@ -26,7 +26,7 @@ def main():
     p.add_argument("--manifest", type=Path)
     p.add_argument("--model", type=Path, default=Path.home() / "models/Alpamayo2-Super")
     p.add_argument("--output", type=Path, help="Output directory (default: DATASET/super_labels)")
-    p.add_argument("--navigation", type=Path, help="Optional CSV, saved as metadata only")
+    p.add_argument("--navigation", type=Path, help="CSV with odom_stamp_ns and navigation_text for the model prompt")
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--limit", type=int, help="Limit number of manifest entries")
     p.add_argument("--diffusion-steps", type=int, default=10)
@@ -112,7 +112,7 @@ def main():
                 "camera_target_us": data["camera_target_us"].tolist(),
                 "camera_actual_us": data["camera_actual_us"].tolist(),
                 "camera_frame_indices": data["camera_frame_indices"].tolist(),
-                "navigation": data["navigation"], "navigation_conditioned": False,
+                "navigation": data["navigation"], "navigation_conditioned": bool(data.get("nav_text")),
                 "cot": cot, "future_offsets_us": FUTURE_OFFSETS.tolist(),
                 "pred_xyz": predicted_xyz.tolist(), "pred_rot": predicted_rot.tolist(),
                 "inference_seconds": seconds,

@@ -234,6 +234,9 @@ class LocalDatasetLoader:
             "ego_t0_quat_xyzw_map": t0_rotation.as_quat(),
             "navigation": self._navigation_at(t0_ns),
         }
+        navigation = data["navigation"]
+        if navigation and (nav_text := navigation["text"].strip()):
+            data["nav_text"] = [nav_text]
         future_times = t0_us + FUTURE_OFFSETS
         if future_times[-1] <= self.ego_times[-1]:
             try:
