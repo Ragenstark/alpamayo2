@@ -14,6 +14,7 @@ import numpy as np
 import torch
 
 from local_dataset_loader import FUTURE_OFFSETS, LocalDatasetLoader, load_manifest
+from reproject_fisheye import FisheyeReprojector
 
 
 def main():
@@ -21,6 +22,8 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", type=Path, default=default_dataset)
+    p.add_argument("--calib", type=Path,
+                   help="Reproject rear sides to 70° and front tele to 30° using calib.json")
     p.add_argument("--manifest", type=Path)
     p.add_argument("--model", type=Path, default=Path.home() / "models/Alpamayo2-Super")
     output = p.add_mutually_exclusive_group()
@@ -53,6 +56,7 @@ def main():
     if args.start_index < 0 or args.start_index >= len(manifest) or (args.limit is not None and args.limit <= 0):
         p.error("Invalid --start-index or --limit")
     end = len(manifest) if args.limit is None else min(len(manifest), args.start_index + args.limit)
+    projector = FisheyeReprojector(args.calib) if args.calib else None
     nav_source = args.navigation
     if nav_source is None and not args.no_navigation and (args.dataset / "navigation").is_dir():
         nav_source = args.dataset / "navigation"
@@ -77,6 +81,8 @@ def main():
                 print(f"[{index+1}/{len(manifest)}] Skip {out}", flush=True)
                 continue
             data = loader.load(clip_id, t0_us)
+            if projector is not None:
+                projector.apply_in_place(data)
             has_nav = bool(data.get("nav_text"))
             use_cfg = has_nav and args.nav_cfg_weight != 1.0
             cfg_weight = args.nav_cfg_weight if use_cfg else None
@@ -87,6 +93,8 @@ def main():
                   f"GT={'ego_future_xyz' in data}; nav={data['navigation']}; "
                   f"nav CFG={cfg_weight if use_cfg else 'off'}", flush=True)
             if args.check_only:
+                if projector is not None:
+                    print("Reprojected HFOV (degrees):", projector.horizontal_fov_deg)
                 print("camera IDs:", data["camera_indices"].tolist())
                 print("camera frame indices:\n", data["camera_frame_indices"])
                 print("ego history:", tuple(data["ego_history_xyz"].shape),
@@ -148,6 +156,12 @@ def main():
                 "pred_xyz": predicted_xyz.tolist(), "pred_rot": predicted_rot.tolist(),
                 "inference_seconds": seconds,
             }
+            if projector is not None:
+                result["fisheye_reprojection"] = {
+                    "calibration": str(args.calib),
+                    "projection": "pinhole",
+                    "horizontal_fov_deg": projector.horizontal_fov_deg,
+                }
             if "ego_future_xyz" in data:
                 gt = data["ego_future_xyz"][0, 0].numpy()
                 error = np.linalg.norm(predicted_xyz[:, :2] - gt[:, :2], axis=-1)
