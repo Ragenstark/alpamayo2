@@ -266,7 +266,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, nargs="+", help="Inference JSON file(s)")
     parser.add_argument(
-        "--osm", type=Path, required=True, help="Lanelet2 OSM map used for the recording"
+        "--osm", type=Path, help="Lanelet2 map (default: DATASET/map/lanelet2_map.osm)"
     )
     parser.add_argument(
         "--projector-info", type=Path,
@@ -284,12 +284,15 @@ def main() -> None:
     if not np.isfinite(args.margin) or args.margin <= 0:
         parser.error("--margin must be positive and finite")
     destination = args.output or default_plot_path(args.results)
-    projector = args.projector_info or args.osm.with_name("map_projector_info.yaml")
-    if destination.resolve() in {path.resolve() for path in [*args.results, args.osm, projector]}:
+    labels = args.results[0].resolve().parent.parent.parent
+    dataset = labels.parent if labels.name == "super_labels" else Path(__file__).resolve().parents[1] / "dataset"
+    osm = args.osm or dataset / "map" / "lanelet2_map.osm"
+    projector = args.projector_info or osm.with_name("map_projector_info.yaml")
+    if destination.resolve() in {path.resolve() for path in [*args.results, osm, projector]}:
         parser.error("--output must be a separate plot file")
     try:
         figure = plot_results(
-            read_results(args.results), args.osm, projector, args.margin,
+            read_results(args.results), osm, projector, args.margin,
             show_coc=args.show_coc, show_navigation=args.show_navigation,
         )
     except (OSError, KeyError, TypeError, ValueError, ET.ParseError, yaml.YAMLError) as error:

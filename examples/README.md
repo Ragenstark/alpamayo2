@@ -2,8 +2,8 @@
 
 Run [inference_local.py](inference_local.py) on the Campus Ost recording, then use
 [plot_local_trajectory.py](plot_local_trajectory.py) to compare predictions with
-recorded trajectories on the Lanelet2 map. The current manifest contains six
-samples per clip for clips 1–4, giving 24 JSON files and 24 individual PNGs.
+recorded trajectories on the Lanelet2 map. The scripts process the samples listed
+in `dataset/inference_samples.json`.
 
 ## 1. Activate the virtual environment
 
@@ -46,27 +46,23 @@ If the JSON files already exist, go directly to step 4 after setup.
 ## 2. Check the exported data
 
 ```bash
-inputs=(
-  --dataset "$DATA"
-  --manifest "$DATA/inference_samples.json"
-  --navigation "$DATA/navigation/navigation_text1.csv"
-  --limit 24
-)
-python examples/inference_local.py "${inputs[@]}" --check-only
+python examples/inference_local.py --check-only
 ```
 
-This checks camera frames and egomotion without loading the checkpoint.
-`--limit` counts manifest entries. The first 24 entries in this manifest cover
-clips 1–4. The loader matches each timestamp to the latest navigation entry
-at or before it, up to 200 ms old.
+This checks camera frames and egomotion for every manifest entry without
+loading the checkpoint. Add `--limit 24` to both commands to process only
+the first 24 entries.
 
-**Navigation is recorded metadata only.** The local script saves the matched
-text for display and sets `navigation_conditioned` to `false`.
+The loader reads both CSVs matching `dataset/navigation/navigation_text*.csv`.
+For each sample, it selects the latest navigation instruction from the same
+clip at or before the sample time, up to 200 ms old. Inference uses the
+matched text as a model prompt. Add `--no-navigation` to both commands to
+disable navigation, or use `--navigation PATH` to select a CSV or directory.
 
 ## 3. Run inference
 
 ```bash
-python examples/inference_local.py "${inputs[@]}" \
+python examples/inference_local.py \
   --model "$MODEL" \
   --run-id "$RUN" \
   --diffusion-steps 10 \
@@ -88,9 +84,8 @@ also includes ground truth and the mean and final XY displacement errors
 
 ## 4. Plot one prediction
 
-Place the two Campus Ost map files under `~/alpamayo2/dataset/map/` as shown
-below, or set `MAP` to the directory where you keep them. Only plotting
-requires these files.
+The plotter automatically loads the Campus Ost map and projection files
+from the dataset directory.
 
 ```text
 dataset/map/
@@ -102,10 +97,8 @@ The plotter reads the WGS84 LocalCartesian projection from the YAML file
 beside the OSM map.
 
 ```bash
-MAP="$DATA/map"
 python examples/plot_local_trajectory.py \
   "$RESULTS/clip_000001/000002034623.json" \
-  --osm "$MAP/lanelet2_map.osm" \
   --show-navigation --show-coc
 ```
 
@@ -121,19 +114,17 @@ the conversion to `base_link_at_t0` in [local_dataset_loader.py](local_dataset_l
 ## 5. Save one image per result
 
 ```bash
-for result in "$RESULTS"/clip_00000{1..4}/*.json; do
+for result in "$RESULTS"/clip_*/*.json; do
   python examples/plot_local_trajectory.py "$result" \
-    --osm "$MAP/lanelet2_map.osm" \
     --show-navigation --show-coc || break
 done
 ```
 
 The plotter creates the output directories automatically. To overlay all
-six predictions from one clip in a single image, pass the files together.
+predictions from one clip in a single image, pass the files together.
 
 ```bash
-python examples/plot_local_trajectory.py "$RESULTS"/clip_000001/*.json \
-  --osm "$MAP/lanelet2_map.osm"
+python examples/plot_local_trajectory.py "$RESULTS"/clip_000001/*.json
 ```
 
 The plotter derives the run ID from the JSON path. For a single clip, the

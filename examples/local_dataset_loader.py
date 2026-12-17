@@ -119,11 +119,25 @@ class LocalDatasetLoader:
         self.clip_id = None
         self.readers = {}
         self.camera_times = {}
-        self.navigation = None
+        self.navigation = {}
         if navigation_csv is not None:
-            nav = pd.read_csv(navigation_csv, dtype={"odom_stamp_ns": "int64", "navigation_text": "string"})
-            nav = nav.dropna(subset=["navigation_text"]).sort_values("odom_stamp_ns", kind="stable")
-            self.navigation = (nav["odom_stamp_ns"].to_numpy(dtype=np.int64), nav["navigation_text"].tolist())
+            source = Path(navigation_csv)
+            paths = sorted(source.glob("navigation_text*.csv")) if source.is_dir() else [source]
+            if not paths:
+                raise FileNotFoundError(f"No navigation_text*.csv files in {source}")
+            frames = [
+                pd.read_csv(path, dtype={"odom_stamp_ns": "int64", "navigation_text": "string"})
+                for path in paths
+            ]
+            nav = pd.concat(frames, ignore_index=True).dropna(subset=["navigation_text"])
+            nav = nav.sort_values("odom_stamp_ns", kind="stable")
+            # Older single-file exports may only have timestamps and text.
+            groups = nav.groupby("clip_id") if "clip_id" in nav else [(None, nav)]
+            for clip_id, rows in groups:
+                self.navigation[clip_id] = (
+                    rows["odom_stamp_ns"].to_numpy(dtype=np.int64),
+                    rows["navigation_text"].tolist(),
+                )
 
     def close(self):
         for reader in self.readers.values():
@@ -190,9 +204,10 @@ class LocalDatasetLoader:
         return indices[selected], actual
 
     def _navigation_at(self, t0_ns: int) -> dict | None:
-        if self.navigation is None:
+        entries = self.navigation.get(self.clip_id, self.navigation.get(None))
+        if entries is None:
             return None
-        times, texts = self.navigation
+        times, texts = entries
         i = int(np.searchsorted(times, t0_ns, side="right") - 1)
         if i < 0 or t0_ns - int(times[i]) > self.max_nav_age_us * 1000:
             return None

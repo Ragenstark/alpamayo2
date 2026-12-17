@@ -18,8 +18,6 @@ from local_dataset_loader import FUTURE_OFFSETS, LocalDatasetLoader, load_manife
 
 def main():
     default_dataset = Path(__file__).resolve().parents[1] / "dataset"
-    if not (default_dataset / "inference_samples.json").is_file():
-        default_dataset = Path.home() / "dataset"
 
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", type=Path, default=default_dataset)
@@ -29,7 +27,10 @@ def main():
     output.add_argument("--run-id", default="inf_001",
                         help="Run folder under DATASET/super_labels (default: inf_001)")
     output.add_argument("--output", type=Path, help="Custom output directory containing clip folders")
-    p.add_argument("--navigation", type=Path, help="Optional CSV, saved as metadata only")
+    navigation = p.add_mutually_exclusive_group()
+    navigation.add_argument("--navigation", type=Path,
+                            help="Navigation CSV or directory (default: DATASET/navigation)")
+    navigation.add_argument("--no-navigation", action="store_true", help="Disable navigation prompts")
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--limit", type=int, help="Limit number of manifest entries")
     p.add_argument("--diffusion-steps", type=int, default=10)
@@ -48,7 +49,10 @@ def main():
     if args.start_index < 0 or args.start_index >= len(manifest) or (args.limit is not None and args.limit <= 0):
         p.error("Invalid --start-index or --limit")
     end = len(manifest) if args.limit is None else min(len(manifest), args.start_index + args.limit)
-    loader = LocalDatasetLoader(args.dataset, args.navigation, args.max_camera_error_us,
+    nav_source = args.navigation
+    if nav_source is None and not args.no_navigation and (args.dataset / "navigation").is_dir():
+        nav_source = args.dataset / "navigation"
+    loader = LocalDatasetLoader(args.dataset, nav_source, args.max_camera_error_us,
                                 args.causal_camera, args.max_nav_age_us, args.max_ego_gap_us)
     model = None
     if not args.check_only:
