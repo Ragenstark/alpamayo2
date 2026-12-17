@@ -158,6 +158,8 @@ def prepare_nav_model_inputs(data: dict[str, Any], model: Any, nav_text: str) ->
 
     tokenized_data = tokenize_prompt(["image", "traj_history", "nav_instruction", "prompt"])
     unguided_tokenized_data = tokenize_prompt(["image", "traj_history", "prompt"])
+    if torch.equal(tokenized_data["input_ids"], unguided_tokenized_data["input_ids"]):
+        raise ValueError("Navigation did not change the tokenized prompt")
     unguided_tokenized_data.pop("pixel_values", None)
     unguided_tokenized_data.pop("image_grid_thw", None)
     if (
@@ -260,8 +262,9 @@ def sample_with_nav_cfg(
     diffusion_steps: int = 10,
     top_p: float = 0.98,
     temperature: float = 0.6,
+    guidance_weight: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any], float]:
-    """Sample one trajectory with guided/unguided navigation CFG."""
+    """Sample one trajectory with navigation CFG on shared or separate devices."""
     import einops
     import numpy as np
     from transformers import StoppingCriteriaList
@@ -499,7 +502,8 @@ def sample_with_nav_cfg(
             unguided_attention_mask,
         )
 
-    guidance_weight = float(getattr(model.expert.diffusion, "inference_guidance_weight", 1.0))
+    if guidance_weight is None:
+        guidance_weight = float(getattr(model.expert.diffusion, "inference_guidance_weight", 1.0))
     action = model.expert.diffusion.sample(
         batch_size=batch_size,
         step_fn=guided_step_fn,

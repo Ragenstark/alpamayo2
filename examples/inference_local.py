@@ -31,6 +31,8 @@ def main():
     navigation.add_argument("--navigation", type=Path,
                             help="Navigation CSV or directory (default: DATASET/navigation)")
     navigation.add_argument("--no-navigation", action="store_true", help="Disable navigation prompts")
+    p.add_argument("--nav-cfg-weight", type=float, default=1.5,
+                   help="Navigation guidance weight (default: 1.5). Use 1 for prompt-only inference.")
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--limit", type=int, help="Limit number of manifest entries")
     p.add_argument("--diffusion-steps", type=int, default=10)
@@ -42,6 +44,8 @@ def main():
     p.add_argument("--check-only", action="store_true", help="Check inputs without loading the model")
     p.add_argument("--skip-existing", action="store_true")
     args = p.parse_args()
+    if not np.isfinite(args.nav_cfg_weight) or args.nav_cfg_weight < 0:
+        p.error("--nav-cfg-weight must be finite and nonnegative")
     manifest = load_manifest(args.manifest or args.dataset / "inference_samples.json")
     if not args.run_id or args.run_id == ".." or Path(args.run_id).name != args.run_id:
         p.error("--run-id must be a single directory name")
@@ -61,6 +65,7 @@ def main():
         from alpamayo2_super import helper
         from alpamayo2_super.inference_smoke import validate_model_id
         from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
+        from two_gpu_nav_cfg_demo import prepare_nav_model_inputs, sample_with_nav_cfg
         model_path = str(args.model.expanduser().resolve())
         validate_model_id(model_path)
     try:
@@ -72,11 +77,15 @@ def main():
                 print(f"[{index+1}/{len(manifest)}] Skip {out}", flush=True)
                 continue
             data = loader.load(clip_id, t0_us)
+            has_nav = bool(data.get("nav_text"))
+            use_cfg = has_nav and args.nav_cfg_weight != 1.0
+            cfg_weight = args.nav_cfg_weight if use_cfg else None
             errors = data["camera_actual_us"] - data["camera_target_us"][None, :]
             print(f"[{index+1}/{len(manifest)}] {clip_id} t0={t0_us} us; "
                   f"images={tuple(data['image_frames'].shape)}; "
                   f"max camera error={np.abs(errors).max()/1000:.3f} ms; "
-                  f"GT={'ego_future_xyz' in data}; nav={data['navigation']}", flush=True)
+                  f"GT={'ego_future_xyz' in data}; nav={data['navigation']}; "
+                  f"nav CFG={cfg_weight if use_cfg else 'off'}", flush=True)
             if args.check_only:
                 print("camera IDs:", data["camera_indices"].tolist())
                 print("camera frame indices:\n", data["camera_frame_indices"])
@@ -90,8 +99,11 @@ def main():
                     model_path, dtype=torch.bfloat16, device_map="cuda:0"
                 )
                 model.eval()
-            # The loader already supplies the six-camera trajectory profile.
-            inputs = helper.prepare_model_inputs(data, model.config, model.tokenizer)
+            if use_cfg:
+                # Both prompt caches stay on cuda:0 with the VLM and expert.
+                inputs = prepare_nav_model_inputs(data, model, data["nav_text"][0])
+            else:
+                inputs = helper.prepare_model_inputs(data, model.config, model.tokenizer)
             inputs = helper.to_device(inputs, "cuda")
             seed = args.seed + index
             torch.manual_seed(seed)
@@ -99,9 +111,18 @@ def main():
             torch.cuda.synchronize()
             start = time.perf_counter()
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-                xyz, rot, _, extra = model.sample_trajectories_from_data(
-                    data=inputs, top_p=0.98, temperature=0.6, num_traj_samples=1,
-                    diffusion_kwargs={"inference_step": args.diffusion_steps}, return_extra=True)
+                if use_cfg:
+                    xyz, rot, _, extra, cfg_weight = sample_with_nav_cfg(
+                        model, inputs, diffusion_steps=args.diffusion_steps,
+                        guidance_weight=cfg_weight,
+                    )
+                else:
+                    xyz, rot, _, extra = model.sample_trajectories_from_data(
+                        data=inputs, top_p=0.98, temperature=0.6, num_traj_samples=1,
+                        diffusion_kwargs={"inference_step": args.diffusion_steps,
+                                          "use_classifier_free_guidance": False},
+                        return_extra=True,
+                    )
             torch.cuda.synchronize()
             seconds = time.perf_counter() - start
             predicted_xyz = xyz[0, 0, 0].float().cpu().numpy()
@@ -121,7 +142,8 @@ def main():
                 "camera_target_us": data["camera_target_us"].tolist(),
                 "camera_actual_us": data["camera_actual_us"].tolist(),
                 "camera_frame_indices": data["camera_frame_indices"].tolist(),
-                "navigation": data["navigation"], "navigation_conditioned": bool(data.get("nav_text")),
+                "navigation": data["navigation"], "navigation_conditioned": has_nav,
+                "use_classifier_free_guidance_nav": use_cfg, "nav_guidance_weight": cfg_weight,
                 "cot": cot, "future_offsets_us": FUTURE_OFFSETS.tolist(),
                 "pred_xyz": predicted_xyz.tolist(), "pred_rot": predicted_rot.tolist(),
                 "inference_seconds": seconds,

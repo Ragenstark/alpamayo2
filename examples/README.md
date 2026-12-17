@@ -65,9 +65,18 @@ disable navigation, or use `--navigation PATH` to select a CSV or directory.
 python examples/inference_local.py \
   --model "$MODEL" \
   --run-id "$RUN" \
+  --nav-cfg-weight 1.5 \
   --diffusion-steps 10 \
   --seed 42
 ```
+
+Samples with a navigation instruction use classifier-free guidance (CFG) by
+default. The expert evaluates prompts with and without navigation at each
+diffusion step, keeping both caches on `cuda:0`. The default weight of 1.5
+is a starting point for experiments. Use `--nav-cfg-weight 1` to keep the
+navigation prompt and skip CFG. Samples without navigation always skip CFG.
+Each JSON records `use_classifier_free_guidance_nav` and `nav_guidance_weight`
+(null when CFG is off).
 
 The default run is `inf_001`. Reusing a run ID overwrites matching results.
 Append `--skip-existing` to resume a run with the same settings. For a custom
