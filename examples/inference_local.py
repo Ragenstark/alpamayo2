@@ -25,8 +25,11 @@ def main():
     p.add_argument("--dataset", type=Path, default=default_dataset)
     p.add_argument("--manifest", type=Path)
     p.add_argument("--model", type=Path, default=Path.home() / "models/Alpamayo2-Super")
-    p.add_argument("--output", type=Path, help="Output directory (default: DATASET/super_labels)")
-    p.add_argument("--navigation", type=Path, help="CSV with odom_stamp_ns and navigation_text for the model prompt")
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--run-id", default="inf_001",
+                        help="Run folder under DATASET/super_labels (default: inf_001)")
+    output.add_argument("--output", type=Path, help="Custom output directory containing clip folders")
+    p.add_argument("--navigation", type=Path, help="Optional CSV, saved as metadata only")
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--limit", type=int, help="Limit number of manifest entries")
     p.add_argument("--diffusion-steps", type=int, default=10)
@@ -39,7 +42,9 @@ def main():
     p.add_argument("--skip-existing", action="store_true")
     args = p.parse_args()
     manifest = load_manifest(args.manifest or args.dataset / "inference_samples.json")
-    output_dir = args.output or args.dataset / "super_labels"
+    if not args.run_id or args.run_id == ".." or Path(args.run_id).name != args.run_id:
+        p.error("--run-id must be a single directory name")
+    output_dir = args.output or args.dataset / "super_labels" / args.run_id
     if args.start_index < 0 or args.start_index >= len(manifest) or (args.limit is not None and args.limit <= 0):
         p.error("Invalid --start-index or --limit")
     end = len(manifest) if args.limit is None else min(len(manifest), args.start_index + args.limit)

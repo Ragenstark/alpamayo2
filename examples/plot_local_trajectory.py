@@ -249,6 +249,19 @@ def plot_results(
     return figure
 
 
+def default_plot_path(results: list[Path]) -> Path:
+    first = results[0]
+    clip = first.parent
+    run = clip.parent
+    if run.parent.name == "super_labels" and clip.name.startswith("clip_"):
+        plots = run.parent.parent / "visualizations" / run.name
+        if len(results) == 1:
+            return plots / clip.name / first.with_suffix(".png").name
+        if all(path.parent == clip for path in results):
+            return plots / f"{clip.name}_overview.png"
+    return first.with_suffix(".png")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, nargs="+", help="Inference JSON file(s)")
@@ -260,7 +273,7 @@ def main() -> None:
         help="Projection YAML (default: map_projector_info.yaml beside the OSM)",
     )
     parser.add_argument(
-        "--output", type=Path, help="Plot path (default: first input with a .png suffix)"
+        "--output", type=Path, help="Plot path (default: mirror super_labels/RUN under visualizations/RUN)"
     )
     parser.add_argument(
         "--margin", type=float, default=10.0, help="Padding around the trajectories, in meters"
@@ -270,7 +283,7 @@ def main() -> None:
     args = parser.parse_args()
     if not np.isfinite(args.margin) or args.margin <= 0:
         parser.error("--margin must be positive and finite")
-    destination = args.output or args.results[0].with_suffix(".png")
+    destination = args.output or default_plot_path(args.results)
     projector = args.projector_info or args.osm.with_name("map_projector_info.yaml")
     if destination.resolve() in {path.resolve() for path in [*args.results, args.osm, projector]}:
         parser.error("--output must be a separate plot file")
